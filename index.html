@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0e1018">
+<meta name="description" content="A ball-shooter brick game. No ads, no tracking, works offline.">
+<title>Brickfall</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div id="app">
+  <header id="hud">
+    <div class="scores">
+      <div class="score-box">
+        <span class="label">Level</span>
+        <span class="value" id="level">1</span>
+      </div>
+      <div class="score-box">
+        <span class="label">Best</span>
+        <span class="value small" id="best">1</span>
+      </div>
+    </div>
+    <div class="tools">
+      <button id="btn-speed" class="icon-btn speed" aria-label="Game speed" title="Speed">1&times;</button>
+      <button id="btn-sound" class="icon-btn" aria-label="Sound on or off" title="Sound"></button>
+      <button id="btn-theme" class="icon-btn" aria-label="Light or dark theme" title="Theme"></button>
+      <button id="btn-new" class="icon-btn" aria-label="New game" title="New game"></button>
+      <button id="btn-info" class="icon-btn" aria-label="About this game" title="About"></button>
+    </div>
+  </header>
+  <canvas id="game"></canvas>
+</div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<template id="tpl-gameover">
+  <div class="go">
+    <div class="go-badge hidden" id="go-record">New best!</div>
+    <h2>The bricks got through</h2>
+    <div class="go-scores">
+      <div><span class="label">Level</span><strong id="go-score">1</strong></div>
+      <div><span class="label">Best</span><strong id="go-best">1</strong></div>
+    </div>
+    <button class="primary" data-action="restart">Play again</button>
+  </div>
+</template>
+
+<template id="tpl-confirm">
+  <div class="go">
+    <h2>Start over?</h2>
+    <p>This run ends and your level resets to 1. Your best score is kept.</p>
+    <button class="primary" data-action="restart">Start a new game</button>
+    <button class="ghost" data-action="close">Keep playing</button>
+  </div>
+</template>
+
+<template id="tpl-info">
+  <div class="info">
+    <h2>Brickfall</h2>
+    <ul class="facts">
+      <li><strong>No ads.</strong> Not one, not ever &mdash; including the fake virus warnings.</li>
+      <li><strong>No tracking.</strong> No analytics, no ad SDK, no device ID, no permissions requested.</li>
+      <li><strong>No network.</strong> The game makes zero requests after it loads. Switch on airplane mode and it still plays.</li>
+      <li><strong>Your scores stay put.</strong> Saved in this browser's storage, on this device only.</li>
+    </ul>
+    <h3>How to play</h3>
+    <p>Drag anywhere to aim, let go to fire. Your balls bounce off walls and bricks, knocking each brick's number down by one per hit. Break a brick and it's gone.</p>
+    <p>Every turn the wall creeps down one row. Grab the <strong>+1</strong> tokens to add balls to your stream, and use <strong>bombs</strong> to take out everything around them. If a brick reaches the bottom line, the run is over.</p>
+    <h3>Tips</h3>
+    <p>Flat shots into a gap along the side wall rack up huge numbers of hits. Tap <strong>1&times;</strong> in the corner to fast-forward a slow turn.</p>
+    <button class="primary" data-action="close">Back to the game</button>
+  </div>
+</template>
+
+<script src="game.js"></script>
+</body>
+</html>
