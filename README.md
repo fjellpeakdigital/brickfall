@@ -65,13 +65,15 @@ Everything worth adjusting is near the top of `game.js`:
 
 | Constant | Does |
 | --- | --- |
+| `START_BALLS` | Balls you open a run with (currently 25) |
 | `COLS`, `ROWS` | Playfield size |
 | `MAX_BALLS` | Ceiling on your stream |
 | `TURN_TIMEOUT` | Seconds before stray balls get pulled home |
 
 Difficulty lives in `spawnRow()` — `density` controls how many bricks appear per
-row, `hp` how tough they are, and `drops` how often `+1` tokens appear. The
-starting ball count is set in `newGame()`.
+row, `baseHp` how tough they are, and `drops` how often `+1` tokens appear.
+`baseHp` is deliberately tied to `START_BALLS`: raise one and the other wants
+raising too, or the early levels turn into a walkover.
 
 Ball speed is `SPEED` in `layout()`, expressed as a multiple of cell size so it
 feels the same on any screen.

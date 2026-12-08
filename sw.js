@@ -2,7 +2,7 @@
    Caches the app's own files so the game runs with no connection.
    It never contacts any other origin. */
 
-const CACHE = 'brickfall-v1';
+const CACHE = 'brickfall-v2';
 
 const ASSETS = [
   './',

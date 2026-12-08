@@ -11,7 +11,8 @@
 
 const COLS = 7;          // playfield width in cells
 const ROWS = 9;          // playfield height in cells
-const MAX_BALLS = 120;
+const START_BALLS = 25;  // how many you open the game with
+const MAX_BALLS = 200;
 const TURN_TIMEOUT = 13; // seconds before balls are nudged home
 const FIRE_GAP = 0.065;  // seconds between balls leaving the launcher
 
@@ -162,11 +163,14 @@ function layout() {
   floorY = fy + fh;
   launchY = floorY - R;   // centre of a ball resting on the floor line
   R = Math.max(3, cell * 0.115);
-  SPEED = cell * 19;
+  SPEED = cell * 14;
 
   const t = launchT !== null ? launchT : (prevT !== null ? prevT : 0.5);
   launchT = null;
   launchX = clamp(fx + t * fw, fx + R, fx + fw - R);
+
+  ballSprite = null;
+  gradCache.clear();
 }
 
 /* ---------------------------------------------------------- geometry */
@@ -261,15 +265,15 @@ function spawnRow() {
   // Always leave a gap so a run down the side stays possible.
   while (cols.length >= COLS) cols.splice(ri(0, cols.length - 1), 1);
 
-  const baseHp = Math.max(1, level);
+  const baseHp = Math.max(1, Math.round(level * 1.6 + 6));
   for (const c of cols) {
     let kind = KIND_RECT;
     if (chance(0.06) && level > 2) kind = KIND_BOMB;
     else if (chance(0.18)) kind = KIND_TRI;
 
-    let hp = ri(Math.max(1, Math.round(baseHp * 0.7)), Math.ceil(baseHp * 1.4));
-    if (chance(0.08)) hp = Math.ceil(baseHp * 2);
-    if (kind === KIND_BOMB) hp = Math.max(1, Math.ceil(baseHp * 0.6));
+    let hp = ri(Math.max(1, Math.round(baseHp * 0.65)), Math.ceil(baseHp * 1.25));
+    if (chance(0.08)) hp = Math.ceil(baseHp * 1.8);
+    if (kind === KIND_BOMB) hp = Math.max(1, Math.ceil(baseHp * 0.5));
 
     bricks.push({
       c, r: 0, hp, kind,
@@ -296,7 +300,7 @@ function newGame() {
   fxs = [];
   level = 1;
   bestAtRunStart = best;
-  ballCount = 2;
+  ballCount = START_BALLS;
   gained = 0;
   phase = 'aim';
   launchX = fx + fw / 2;
@@ -325,6 +329,7 @@ function destroy(b, chained) {
     sfxBomb();
     buzz(28);
     shockwave(fx + (b.c + 0.5) * cell, fy + (b.r - rowAnim + 0.5) * cell);
+    shakeAmt = Math.min(shakeAmt + cell * 0.22, cell * 0.45);
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
         if (!dr && !dc) continue;
@@ -352,6 +357,7 @@ function burst(x, y, color, n) {
       type: 'p', x, y, color,
       vx: Math.cos(a) * s, vy: Math.sin(a) * s - cell * 0.6,
       size: rnd(cell * 0.07, cell * 0.17),
+      spin: rnd(-9, 9),
       t: 0, dur: rnd(0.35, 0.7),
     });
   }
@@ -592,15 +598,53 @@ function gameOver() {
 
 /* ---------------------------------------------------------- drawing */
 
-function css(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let C = {};                       // resolved theme colours
+let gradCache = new Map();        // brick gradients, keyed by colour + size
+let ballSprite = null;            // pre-rendered ball, glow and all
+let ballSpriteHalf = 0;
+let shakeAmt = 0, shakeX = 0, shakeY = 0;
+
+function dark() { return theme === 'dark'; }
+
+function refreshColors() {
+  const s = getComputedStyle(document.documentElement);
+  const get = (n) => s.getPropertyValue(n).trim();
+  C = {
+    bg: get('--bg'), bgTop: get('--bg-top'), bg2: get('--bg2'), panel: get('--panel'),
+    cell: get('--cell'), text: get('--text'), muted: get('--muted'),
+    accent: get('--accent'),
+  };
+  gradCache.clear();
+  ballSprite = null;
 }
 
+/* Brick colour ramp: cool and calm when weak, hot when tough. */
 function brickColor(b) {
-  if (b.kind === KIND_BOMB) return '#ff5d5d';
-  const t = clamp(b.hp / (level * 1.8 + 2), 0, 1);
-  const hue = 205 - t * 205;
-  return `hsl(${hue} 72% ${theme === 'dark' ? 55 : 48}%)`;
+  if (b.kind === KIND_BOMB) return 'hsl(348 90% 62%)';
+  const t = clamp(b.hp / (level * 2.4 + 10), 0, 1);
+  const hue = Math.round(172 - t * 172);
+  const sat = Math.round(64 + t * 18);
+  const lig = Math.round(dark() ? 57 - t * 6 : 50 - t * 3);
+  return `hsl(${hue} ${sat}% ${lig}%)`;
+}
+
+function shade(hsl, dl) {
+  const m = /hsl\((\d+) (\d+)% (\d+)%\)/.exec(hsl);
+  if (!m) return hsl;
+  return `hsl(${m[1]} ${m[2]}% ${clamp(+m[3] + dl, 4, 96)}%)`;
+}
+
+function brickGradient(color, size) {
+  const k = color + '|' + Math.round(size);
+  let g = gradCache.get(k);
+  if (!g) {
+    g = ctx.createLinearGradient(0, 0, 0, size);
+    g.addColorStop(0, shade(color, 12));
+    g.addColorStop(0.55, color);
+    g.addColorStop(1, shade(color, -9));
+    gradCache.set(k, g);
+  }
+  return g;
 }
 
 function roundRect(x, y, w, h, r) {
@@ -613,131 +657,193 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath();
 }
 
+/* Path for one brick, in brick-local coordinates, optionally pushed down by dy. */
+function brickPath(b, dy) {
+  const pad = cell * 0.05;
+  if (b.kind === KIND_TRI) {
+    const v = TRI_VERTS[b.ori];
+    const cxu = (v[0][0] + v[1][0] + v[2][0]) / 3;
+    const cyu = (v[0][1] + v[1][1] + v[2][1]) / 3;
+    const k = 0.92;
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const px = (cxu + (v[i][0] - cxu) * k) * cell;
+      const py = (cyu + (v[i][1] - cyu) * k) * cell + dy;
+      if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+  } else {
+    roundRect(pad, pad + dy, cell - pad * 2, cell - pad * 2, cell * 0.2);
+  }
+}
+
 function drawBrick(b) {
   const x = fx + b.c * cell;
   const y = fy + (b.r - rowAnim) * cell;
-  const pad = cell * 0.045;
+  if (y > floorY + cell || y < fy - cell * 2) return;
+
   const col = brickColor(b);
-  const pop = b.pop > 0 ? 1 + b.pop * 0.18 : 1;
+  const pop = b.pop > 0 ? 1 + b.pop * 0.15 : 1;
+  const lift = cell * 0.055;
 
   ctx.save();
   ctx.translate(x + cell / 2, y + cell / 2);
-  ctx.scale(pop, pop);
-  ctx.translate(-(x + cell / 2), -(y + cell / 2));
+  if (pop !== 1) ctx.scale(pop, pop);
+  ctx.translate(-cell / 2, -cell / 2);
 
-  ctx.fillStyle = col;
-  if (b.kind === KIND_TRI) {
-    const p = triPoints(b);
-    ctx.beginPath();
-    ctx.moveTo(p[0][0], p[0][1]);
-    ctx.lineTo(p[1][0], p[1][1]);
-    ctx.lineTo(p[2][0], p[2][1]);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    roundRect(x + pad, y + pad, cell - pad * 2, cell - pad * 2, cell * 0.17);
-    ctx.fill();
-  }
+  // The brick's "thickness" — a darker copy peeking out below the face.
+  ctx.fillStyle = shade(col, dark() ? -20 : -16);
+  brickPath(b, lift);
+  ctx.fill();
 
+  // Face
+  ctx.fillStyle = brickGradient(col, cell);
+  brickPath(b, 0);
+  ctx.fill();
+
+  // Glossy top edge, clipped to the brick shape
+  ctx.save();
+  ctx.clip();
+  ctx.globalAlpha = b.kind === KIND_TRI ? 0.14 : 0.2;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, cell, cell * 0.34);
+  ctx.restore();
+
+  // Hit flash
   if (b.flash > 0) {
-    ctx.fillStyle = `rgba(255,255,255,${b.flash * 0.5})`;
+    ctx.globalAlpha = b.flash * 0.55;
+    ctx.fillStyle = '#ffffff';
+    brickPath(b, 0);
     ctx.fill();
+    ctx.globalAlpha = 1;
   }
 
-  // Number
-  let tx = x + cell / 2, ty = y + cell / 2;
+  // Label
+  let tx = cell / 2, ty = cell / 2;
   if (b.kind === KIND_TRI) {
-    const p = triPoints(b);
-    tx = (p[0][0] + p[1][0] + p[2][0]) / 3;
-    ty = (p[0][1] + p[1][1] + p[2][1]) / 3;
+    const v = TRI_VERTS[b.ori];
+    tx = ((v[0][0] + v[1][0] + v[2][0]) / 3) * cell;
+    ty = ((v[0][1] + v[1][1] + v[2][1]) / 3) * cell;
   }
+
   if (b.kind === KIND_BOMB) {
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.beginPath();
-    ctx.arc(tx, ty - cell * 0.02, cell * 0.17, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-    ctx.lineWidth = cell * 0.055;
-    ctx.beginPath();
-    ctx.moveTo(tx + cell * 0.11, ty - cell * 0.15);
-    ctx.lineTo(tx + cell * 0.22, ty - cell * 0.27);
-    ctx.stroke();
-  } else {
     ctx.fillStyle = 'rgba(255,255,255,0.96)';
-    ctx.font = `800 ${Math.round(cell * (b.hp > 99 ? 0.27 : 0.34))}px system-ui, sans-serif`;
+    ctx.beginPath();
+    ctx.arc(tx, ty + cell * 0.03, cell * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.96)';
+    ctx.lineWidth = cell * 0.05;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(tx + cell * 0.1, ty - cell * 0.09);
+    ctx.quadraticCurveTo(tx + cell * 0.2, ty - cell * 0.2, tx + cell * 0.16, ty - cell * 0.27);
+    ctx.stroke();
+    // fuse spark
+    const sp = 0.6 + Math.sin(performance.now() / 90) * 0.4;
+    ctx.fillStyle = `rgba(255,214,77,${sp})`;
+    ctx.beginPath();
+    ctx.arc(tx + cell * 0.16, ty - cell * 0.3, cell * 0.055, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const fs = Math.round(cell * (b.hp > 99 ? 0.26 : 0.33));
+    ctx.font = `800 ${fs}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(b.hp), tx, ty + cell * 0.02);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillText(String(b.hp), tx, ty + cell * 0.035);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(String(b.hp), tx, ty + cell * 0.012);
   }
+
   ctx.restore();
 }
 
 function drawPickup(p) {
   const x = fx + (p.c + 0.5) * cell;
   const y = fy + (p.r - rowAnim + 0.5) * cell;
-  const pop = p.pop > 0 ? 1 + p.pop * 0.3 : 1;
-  const pulse = 1 + Math.sin(performance.now() / 320) * 0.06;
-  const rad = cell * 0.22 * pop * pulse;
+  if (y > floorY + cell) return;
+
+  const t = performance.now() / 1000;
+  const pulse = 1 + Math.sin(t * 2.6) * 0.05;
+  const rad = cell * 0.2 * pulse * (p.pop > 0 ? 1 + p.pop * 0.3 : 1);
 
   ctx.save();
+  ctx.translate(x, y);
+
+  // Slowly turning dashed halo
+  ctx.save();
+  ctx.rotate(t * 0.55);
+  ctx.globalAlpha = 0.85;
   ctx.strokeStyle = '#ffd34d';
-  ctx.lineWidth = Math.max(1.5, cell * 0.045);
-  ctx.setLineDash([cell * 0.11, cell * 0.09]);
+  ctx.lineWidth = Math.max(1.3, cell * 0.038);
+  ctx.setLineDash([cell * 0.1, cell * 0.085]);
   ctx.beginPath();
-  ctx.arc(x, y, rad * 1.45, 0, Math.PI * 2);
+  ctx.arc(0, 0, rad * 1.62, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#ffd34d';
+  ctx.restore();
+
+  // Coin
+  const g = ctx.createRadialGradient(-rad * 0.35, -rad * 0.45, rad * 0.1, 0, 0, rad);
+  g.addColorStop(0, '#fff6d2');
+  g.addColorStop(0.5, '#ffd34d');
+  g.addColorStop(1, '#e09c17');
+  ctx.fillStyle = g;
   ctx.beginPath();
-  ctx.arc(x, y, rad * 0.6, 0, Math.PI * 2);
+  ctx.arc(0, 0, rad, 0, Math.PI * 2);
   ctx.fill();
+
+  ctx.fillStyle = 'rgba(102,62,0,0.9)';
+  ctx.font = `800 ${Math.round(cell * 0.19)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('+1', 0, cell * 0.015);
   ctx.restore();
 }
 
 function drawField() {
-  // Board backdrop
-  ctx.fillStyle = css('--bg2');
-  roundRect(fx - cell * 0.09, fy - cell * 0.09, fw + cell * 0.18, fh + cell * 0.18, cell * 0.22);
+  const pad = cell * 0.1;
+  const r = cell * 0.3;
+
+  // Panel
+  ctx.fillStyle = C.bg2;
+  roundRect(fx - pad, fy - pad, fw + pad * 2, fh + pad * 2, r);
   ctx.fill();
 
-  // Danger line on the last row
+  // Light falling from the top
+  const g = ctx.createLinearGradient(0, fy - pad, 0, floorY);
+  g.addColorStop(0, dark() ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.75)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  roundRect(fx - pad, fy - pad, fw + pad * 2, fh + pad * 2, r);
+  ctx.fill();
+
+  ctx.strokeStyle = dark() ? 'rgba(255,255,255,0.07)' : 'rgba(30,40,70,0.09)';
+  ctx.lineWidth = 1;
+  roundRect(fx - pad, fy - pad, fw + pad * 2, fh + pad * 2, r);
+  ctx.stroke();
+
+  // Danger line, which wakes up as bricks close in
   const dangerY = fy + (ROWS - 1) * cell;
-  const atRisk = bricks.some((b) => b.r >= ROWS - 2);
+  const risk = bricks.some((b) => b.r >= ROWS - 2);
+  const pulse = risk ? 0.5 + Math.sin(performance.now() / 260) * 0.35 : 1;
   ctx.save();
-  ctx.strokeStyle = atRisk ? 'rgba(255,93,93,0.75)' : css('--cell');
+  ctx.globalAlpha = risk ? pulse : 0.75;
+  ctx.strokeStyle = risk ? '#ff5d6d' : C.cell;
   ctx.lineWidth = Math.max(1, cell * 0.035);
-  ctx.setLineDash([cell * 0.2, cell * 0.16]);
+  ctx.setLineDash([cell * 0.22, cell * 0.17]);
   ctx.beginPath();
   ctx.moveTo(fx, dangerY);
   ctx.lineTo(fx + fw, dangerY);
   ctx.stroke();
   ctx.restore();
 
-  // Floor
-  ctx.fillStyle = css('--cell');
-  roundRect(fx, floorY - cell * 0.025, fw, cell * 0.05, cell * 0.025);
-  ctx.fill();
-}
-
-function drawAim() {
-  if (phase !== 'aim' || !aimDir) return;
-  const pts = tracePath(aimDir, 2);
-  ctx.save();
-  ctx.strokeStyle = theme === 'dark' ? 'rgba(255,255,255,0.45)' : 'rgba(27,32,51,0.4)';
-  ctx.lineWidth = Math.max(1.5, cell * 0.05);
-  ctx.setLineDash([cell * 0.12, cell * 0.16]);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-  ctx.stroke();
-  ctx.restore();
-
-  const last = pts[pts.length - 1];
-  ctx.fillStyle = theme === 'dark' ? 'rgba(255,255,255,0.6)' : 'rgba(27,32,51,0.5)';
-  ctx.beginPath();
-  ctx.arc(last.x, last.y, R * 0.85, 0, Math.PI * 2);
-  ctx.fill();
+  // Floor rail
+  const fg = ctx.createLinearGradient(fx, 0, fx + fw, 0);
+  fg.addColorStop(0, 'rgba(128,128,128,0)');
+  fg.addColorStop(0.5, dark() ? 'rgba(255,255,255,0.3)' : 'rgba(40,50,80,0.3)');
+  fg.addColorStop(1, 'rgba(128,128,128,0)');
+  ctx.fillStyle = fg;
+  ctx.fillRect(fx, floorY - cell * 0.018, fw, cell * 0.036);
 }
 
 /* Dry-run of a single ball, used for the dotted aim guide. */
@@ -747,7 +853,7 @@ function tracePath(dir, maxBounces) {
   const step = R * 0.5 / SPEED;
   let bounces = 0;
   for (let i = 0; i < 1400 && bounces <= maxBounces; i++) {
-    const px = probe.x, py = probe.y, pvx = probe.vx, pvy = probe.vy;
+    const px = probe.x, py = probe.y;
     probe.x += probe.vx * step;
     probe.y += probe.vy * step;
 
@@ -764,8 +870,7 @@ function tracePath(dir, maxBounces) {
       for (let dc = -1; dc <= 1 && !stop; dc++) {
         const br = cellMap.get(key(cc + dc, cr + dr));
         if (!br) continue;
-        const h = brickHit(probe, br);
-        if (!h) continue;
+        if (!brickHit(probe, br)) continue;
         pts.push({ x: px, y: py });
         stop = true;
       }
@@ -776,61 +881,144 @@ function tracePath(dir, maxBounces) {
       normaliseVelocity(probe);
       bounces++;
     }
-    if (pvx !== probe.vx || pvy !== probe.vy) { /* direction changed */ }
   }
   if (pts.length === 1) pts.push({ x: probe.x, y: probe.y });
   return pts;
 }
 
-function drawBalls() {
-  ctx.save();
-  const col = theme === 'dark' ? '#ffffff' : '#1b2033';
-  for (const b of balls) {
-    if (b.trail && b.trail.length >= 4 && !b.landed) {
-      ctx.strokeStyle = theme === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(27,32,51,0.18)';
-      ctx.lineWidth = R * 1.1;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(b.trail[0], b.trail[1]);
-      for (let i = 2; i < b.trail.length; i += 2) ctx.lineTo(b.trail[i], b.trail[i + 1]);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-    }
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, R, 0, Math.PI * 2);
-    ctx.fill();
+function drawAim() {
+  if (phase !== 'aim' || !aimDir) return;
+  const pts = tracePath(aimDir, 2);
+
+  // Walk the polyline dropping dots, fading out with distance.
+  const gap = cell * 0.32;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
   }
+  const base = dark() ? '255,255,255' : '27,32,51';
+  let walked = 0;
+
+  ctx.save();
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    if (seg < 1e-3) continue;
+    const ux = (b.x - a.x) / seg, uy = (b.y - a.y) / seg;
+    let d = gap - (walked % gap);
+    while (d < seg) {
+      const prog = (walked + d) / Math.max(total, 1);
+      const alpha = (1 - prog * 0.78) * 0.75;
+      const rr = R * (0.52 - prog * 0.2);
+      if (rr > 0.4) {
+        ctx.fillStyle = `rgba(${base},${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(a.x + ux * d, a.y + uy * d, rr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      d += gap;
+    }
+    walked += seg;
+  }
+
+  // Impact marker
+  const last = pts[pts.length - 1];
+  ctx.strokeStyle = `rgba(${base},0.5)`;
+  ctx.lineWidth = Math.max(1.2, R * 0.34);
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, R * 1.15, 0, Math.PI * 2);
+  ctx.stroke();
   ctx.restore();
 }
 
+function buildBallSprite() {
+  const glow = Math.max(R * 2.5, R + 6);
+  const s = Math.ceil(glow * 2);
+  const c = document.createElement('canvas');
+  c.width = c.height = s;
+  const g = c.getContext('2d');
+  const m = s / 2;
+  const isDark = dark();
+
+  const halo = g.createRadialGradient(m, m, R * 0.55, m, m, glow);
+  halo.addColorStop(0, isDark ? 'rgba(170,205,255,0.42)' : 'rgba(40,55,95,0.2)');
+  halo.addColorStop(1, isDark ? 'rgba(170,205,255,0)' : 'rgba(40,55,95,0)');
+  g.fillStyle = halo;
+  g.fillRect(0, 0, s, s);
+
+  const body = g.createRadialGradient(m - R * 0.35, m - R * 0.4, R * 0.1, m, m, R);
+  if (isDark) {
+    body.addColorStop(0, '#ffffff');
+    body.addColorStop(0.65, '#f2f5ff');
+    body.addColorStop(1, '#c3ccE4');
+  } else {
+    body.addColorStop(0, '#5a658a');
+    body.addColorStop(0.6, '#2b3350');
+    body.addColorStop(1, '#171d30');
+  }
+  g.fillStyle = body;
+  g.beginPath();
+  g.arc(m, m, R, 0, Math.PI * 2);
+  g.fill();
+
+  ballSprite = c;
+  ballSpriteHalf = s / 2;
+}
+
+function drawBalls() {
+  if (!balls.length) return;
+  if (!ballSprite) buildBallSprite();
+
+  // Trails first, so the balls sit on top of them.
+  ctx.save();
+  ctx.strokeStyle = dark() ? 'rgba(190,215,255,0.17)' : 'rgba(40,55,95,0.13)';
+  ctx.lineWidth = R * 1.25;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const b of balls) {
+    if (b.landed || !b.trail || b.trail.length < 4) continue;
+    ctx.beginPath();
+    ctx.moveTo(b.trail[0], b.trail[1]);
+    for (let i = 2; i < b.trail.length; i += 2) ctx.lineTo(b.trail[i], b.trail[i + 1]);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  for (const b of balls) {
+    ctx.drawImage(ballSprite, b.x - ballSpriteHalf, b.y - ballSpriteHalf);
+  }
+}
+
 function drawLauncher() {
-  const col = theme === 'dark' ? '#ffffff' : '#1b2033';
+  if (!ballSprite) buildBallSprite();
   const x = phase === 'aim' ? launchX : (nextLaunchX !== null ? nextLaunchX : launchX);
 
+  // Soft pad under the launcher
+  const pad = ctx.createRadialGradient(x, launchY + R * 0.4, 0, x, launchY + R * 0.4, cell * 0.5);
+  pad.addColorStop(0, dark() ? 'rgba(150,190,255,0.2)' : 'rgba(40,55,95,0.12)');
+  pad.addColorStop(1, 'rgba(150,190,255,0)');
+  ctx.fillStyle = pad;
+  ctx.fillRect(x - cell * 0.5, launchY - cell * 0.4, cell, cell * 0.9);
+
   if (phase === 'aim') {
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(launchX, launchY, R, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.drawImage(ballSprite, launchX - ballSpriteHalf, launchY - ballSpriteHalf);
   }
 
   const remaining = phase === 'aim' ? ballCount : toFire;
   if (remaining > 0) {
-    ctx.fillStyle = css('--muted');
-    ctx.font = `800 ${Math.round(cell * 0.3)}px system-ui, sans-serif`;
+    const fs = Math.round(cell * 0.29);
+    ctx.font = `800 ${fs}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(`×${remaining}`, x, floorY + cell * 0.16);
+    ctx.fillStyle = C.muted;
+    ctx.fillText(`×${remaining}`, x, floorY + cell * 0.18);
   }
 
   if (phase === 'settle' || (phase === 'fire' && nextLaunchX !== null)) {
     ctx.save();
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(nextLaunchX, launchY, R * 0.8, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalAlpha = 0.3;
+    ctx.drawImage(ballSprite, nextLaunchX - ballSpriteHalf, launchY - ballSpriteHalf);
     ctx.restore();
   }
 }
@@ -839,32 +1027,55 @@ function drawFx() {
   for (const f of fxs) {
     const t = f.t / f.dur;
     if (f.type === 'p') {
-      ctx.globalAlpha = 1 - t;
+      ctx.save();
+      ctx.globalAlpha = 1 - t * t;
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.spin * f.t);
       ctx.fillStyle = f.color;
-      const s = f.size * (1 - t * 0.5);
-      ctx.fillRect(f.x - s / 2, f.y - s / 2, s, s);
+      const s = f.size * (1 - t * 0.45);
+      roundRect(-s / 2, -s / 2, s, s, s * 0.3);
+      ctx.fill();
+      ctx.restore();
     } else if (f.type === 'w') {
-      ctx.globalAlpha = (1 - t) * 0.6;
-      ctx.strokeStyle = '#ff5d5d';
-      ctx.lineWidth = cell * 0.09 * (1 - t);
+      const e = easeOut(t);
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.75;
+      ctx.strokeStyle = '#ff6b7d';
+      ctx.lineWidth = cell * 0.11 * (1 - t);
       ctx.beginPath();
-      ctx.arc(f.x, f.y, cell * (0.3 + easeOut(t) * 1.9), 0, Math.PI * 2);
+      ctx.arc(f.x, f.y, cell * (0.25 + e * 2.1), 0, Math.PI * 2);
       ctx.stroke();
+      ctx.restore();
     } else if (f.type === 't') {
-      ctx.globalAlpha = 1 - Math.max(0, (t - 0.5) * 2);
-      ctx.fillStyle = f.color;
-      ctx.font = `800 ${Math.round(cell * 0.34)}px system-ui, sans-serif`;
+      const grow = t < 0.18 ? easeOut(t / 0.18) : 1;
+      ctx.save();
+      ctx.globalAlpha = 1 - Math.max(0, (t - 0.55) / 0.45);
+      ctx.translate(f.x, f.y);
+      ctx.scale(grow, grow);
+      ctx.font = `800 ${Math.round(cell * 0.33)}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(f.text, f.x, f.y);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillText(f.text, 0, cell * 0.025);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, 0, 0);
+      ctx.restore();
     }
   }
   ctx.globalAlpha = 1;
 }
 
 function draw() {
-  ctx.fillStyle = css('--bg');
+  // Backdrop
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, C.bgTop || C.bg);
+  bg.addColorStop(1, C.bg);
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  if (shakeAmt > 0.2) ctx.translate(shakeX, shakeY);
+
   drawField();
   for (const p of pickups) drawPickup(p);
   for (const b of bricks) drawBrick(b);
@@ -872,6 +1083,8 @@ function draw() {
   drawBalls();
   drawLauncher();
   drawFx();
+
+  ctx.restore();
 }
 
 /* ---------------------------------------------------------- main loop */
@@ -884,6 +1097,11 @@ function frame(ts) {
   const dt = Math.min(raw, 1 / 30);
 
   if (rowAnim > 0) rowAnim = Math.max(0, rowAnim - dt * 5.5);
+  if (shakeAmt > 0) {
+    shakeAmt = Math.max(0, shakeAmt - dt * cell * 2.6);
+    shakeX = rnd(-shakeAmt, shakeAmt);
+    shakeY = rnd(-shakeAmt, shakeAmt);
+  }
   for (const b of bricks) {
     if (b.flash > 0) b.flash = Math.max(0, b.flash - dt * 6);
     if (b.pop > 0) b.pop = Math.max(0, b.pop - dt * 5);
@@ -1005,6 +1223,7 @@ $('#btn-theme').addEventListener('click', () => {
   theme = theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = theme;
   document.querySelector('meta[name=theme-color]').content = theme === 'dark' ? '#0e1018' : '#f2f4fa';
+  refreshColors();
   store(PREF_KEY, prefs());
   paintHud();
 });
@@ -1074,8 +1293,9 @@ window.addEventListener('pagehide', save);
 const ro = new ResizeObserver(() => fit());
 ro.observe(canvas);
 
-fit();
 const resumed = restore();
+refreshColors();
+fit();
 layout();
 if (!resumed) newGame();
 paintHud();
