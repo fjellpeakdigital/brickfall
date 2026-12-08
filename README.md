@@ -89,3 +89,44 @@ icon-*.png               app icons
 
 If you change the game after installing it, the service worker serves the old
 copy once and picks up the new one on the next launch.
+
+## The Android app (APK)
+
+There is also a native Android wrapper in `android/`. It is a single Activity
+holding a full-screen WebView pointed at the same game files, bundled inside the
+APK.
+
+The interesting part is `android/AndroidManifest.xml`: it declares **no
+permissions at all**. Without `android.permission.INTERNET`, Android itself
+refuses any network request the app could make — it is not a promise, it is
+enforced by the OS. You can confirm it on the built APK:
+
+```powershell
+aapt2 dump permissions android\build\Brickfall.apk
+```
+
+Two further belts on top of those braces: the WebView sets
+`setBlockNetworkLoads(true)`, and its request interceptor returns an empty
+response for anything that is not a bundled asset.
+
+### Building it
+
+Needs a JDK 17 and the Android SDK (build-tools 34, platform 34). No Gradle, no
+Android Studio, no Maven:
+
+```powershell
+pwsh android\build.ps1
+```
+
+Output lands at `android/build/Brickfall.apk` (about 61 KB).
+
+The first build generates a self-signed key in `android/keystore/`, which is
+gitignored. Keep that folder if you ever want to install an updated build over
+the top of an existing one — Android refuses an update signed with a different
+key, and you would have to uninstall first (losing your scores).
+
+### Installing it
+
+Copy the APK to the phone and open it. Android will ask you to allow installing
+from this source; that prompt is normal for anything outside the Play Store and
+is per-app. Minimum Android 7.0.

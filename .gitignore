@@ -1,3 +1,7 @@
 .claude/
 .DS_Store
 Thumbs.db
+
+# Android build output and the local signing key — never publish these
+android/build/
+android/keystore/

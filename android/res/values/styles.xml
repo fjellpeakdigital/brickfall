@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brickfall_bg">#FF0E1018</color>
+
+    <style name="AppTheme" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/brickfall_bg</item>
+        <item name="android:colorBackground">@color/brickfall_bg</item>
+    </style>
+</resources>
